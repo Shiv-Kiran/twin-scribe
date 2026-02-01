@@ -82,35 +82,34 @@ def mdn_loss(params, targets, mask=None):
     rho = params["rho"]
     eos = params["eos"]
 
-    # Calculate Bivariate Gaussian Probability
-    # formula: P(dx, dy) = sum(pi * N(dx, dy | mu, sigma, rho))
+    # Numerical stability check
+    eps = 1e-6
+    rho = torch.clamp(rho, -1 + eps, 1 - eps) # Prevents division by zero in (1 - rho^2)
+
+    # Calculate Log-Probability in a stable way using Log-Sum-Exp
+    # log N(dx, dy) = -log(2*pi*sigma_x*sigma_y*sqrt(1-rho^2)) - [z / (2*(1-rho^2))]
     
-    # 1. Norm terms
+    # 1. Coordinate Log-Likelihood
     z_x = (dx - mu_x) / sigma_x
     z_y = (dy - mu_y) / sigma_y
     z = z_x**2 + z_y**2 - 2 * rho * z_x * z_y
     
-    # 2. Probability
-    exp_term = torch.exp(-z / (2 * (1 - rho**2)))
-    norm_term = 2 * np.pi * sigma_x * sigma_y * torch.sqrt(1 - rho**2)
+    log_norm = - (np.log(2 * np.pi) + torch.log(sigma_x) + torch.log(sigma_y) + 0.5 * torch.log(1 - rho**2 + eps))
+    log_probabilities = log_norm - (z / (2 * (1 - rho**2 + eps)))
     
-    # Numerical stability check
-    eps = 1e-6
-    probs = (exp_term / (norm_term + eps)) * pi
+    # Add log of mixing coefficients (pi)
+    log_weighted_probs = log_probabilities + torch.log(pi + eps)
     
-    # Sum over mixtures and take -log
-    # Probability of the coordinate
-    prob_coords = torch.sum(probs, dim=-1, keepdim=True)
-    nll_coords = -torch.log(prob_coords + eps)
+    # Stable sum over mixtures using logsumexp
+    nll_coords = -torch.logsumexp(log_weighted_probs, dim=-1, keepdim=True)
     
-    # 3. Prob of the end-of-stroke (Binary Cross Entropy)
-    # Using Binary cross entropy for the Bernoulli bit
+    # 2. End-of-stroke Log-Likelihood (Binary Cross Entropy)
     nll_eos = - (eos_gt * torch.log(eos + eps) + (1 - eos_gt) * torch.log(1 - eos + eps))
     
     loss = nll_coords + nll_eos
     
     if mask is not None:
-        loss = loss * mask
-        return torch.sum(loss) / torch.sum(mask)
+        loss = loss * mask.unsqueeze(-1)
+        return torch.sum(loss) / (torch.sum(mask) + eps)
     
     return torch.mean(loss)
