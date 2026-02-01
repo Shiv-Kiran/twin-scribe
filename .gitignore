@@ -1,0 +1,33 @@
+# General
+.DS_Store
+.vscode/
+.idea/
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+backend/venv/
+backend/.venv/
+backend/env/
+.env
+backend/models/*.pth
+backend/models/*.pt
+backend/models/*.ckpt
+
+# Data (Protect these!)
+data/*
+!data/.gitkeep
+notebooks/.ipynb_checkpoints
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+frontend/.env.local
+frontend/.env.development.local
+frontend/.env.test.local
+frontend/.env.production.local
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
