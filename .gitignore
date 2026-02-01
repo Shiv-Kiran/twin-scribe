@@ -15,9 +15,18 @@ backend/models/*.pth
 backend/models/*.pt
 backend/models/*.ckpt
 
+*.png
+*.tgz
+*.tar.gz
 # Data (Protect these!)
 data/*
 !data/.gitkeep
+data/*.tgz
+data/*.tar.gz
+data/original-xml-part/
+data/lineStrokes/
+data/words/
+data/xml/
 notebooks/.ipynb_checkpoints
 
 # Frontend
