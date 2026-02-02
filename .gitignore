@@ -3,6 +3,11 @@
 .vscode/
 .idea/
 
+Tasks.md
+ImplementationPlan.md
+
+*.pt
+
 # Python / Backend
 __pycache__/
 *.py[cod]

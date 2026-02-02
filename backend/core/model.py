@@ -35,6 +35,35 @@ class StyleEncoder(nn.Module):
         x = self.fc(x)
         return x
 
+class AttentionLayer(nn.Module):
+    """
+    Graves (2013) Window-based Attention mechanism.
+    Predicts (alpha, beta, kappa) to slide a Gaussian window over text.
+    """
+    def __init__(self, input_dim, num_gaussians=10):
+        super(AttentionLayer, self).__init__()
+        self.num_gaussians = num_gaussians
+        # Each Gaussian needs 3 parameters: alpha (weight), beta (width), kappa (location nudge)
+        self.fc = nn.Linear(input_dim, 3 * num_gaussians)
+
+    def forward(self, h, prev_kappa):
+        """
+        h: RNN hidden state [batch, 1, hidden_dim]
+        prev_kappa: Previous attention location [batch, num_gaussians]
+        """
+        params = self.fc(h).squeeze(1) # [batch, 3*K]
+        alpha, beta, kappa_nudge = torch.split(params, self.num_gaussians, dim=-1)
+        
+        # All parameters must be positive
+        alpha = torch.exp(alpha)
+        beta = torch.exp(beta)
+        kappa_nudge = torch.exp(kappa_nudge)
+        
+        # Kappa is cumulative: window only moves forward
+        kappa = prev_kappa + kappa_nudge
+        
+        return alpha, beta, kappa
+
 class HandwritingRNN(nn.Module):
     """
     Core RNN model for handwriting synthesis.
@@ -62,56 +91,91 @@ class HandwritingRNN(nn.Module):
         # 1. Text Embedding
         self.text_embedding = nn.Embedding(vocab_size, embedding_dim)
         
-        # 2. RNN Layers
-        # Input to LSTM: [previous_stroke (3) + text_context (embedding_dim) + style (style_dim)]
-        # Stroke input format: [dx, dy, eos]
+        # 2. Attention Layer
+        self.attention = AttentionLayer(hidden_dim)
+        
+        # 3. RNN Layers
+        # Input to LSTM: [stroke(3) + style(64) + attention_context(embedding_dim)]
         self.lstm = nn.LSTM(
-            input_size=3 + embedding_dim + style_dim,
+            input_size=3 + style_dim + embedding_dim,
             hidden_size=hidden_dim,
             num_layers=num_layers,
             batch_first=True,
             dropout=0.1
         )
         
-        # 3. MDN Output Layer
+        # 4. MDN Output Layer
         self.mdn = MDNLayer(hidden_dim, num_mixtures)
 
-    def forward(self, strokes, text_seq, style_vector=None, hidden=None):
+    def forward(self, strokes, text_seq, style_vector=None, hidden=None, prev_kappa=None, attention_temp=1.0):
         """
-        strokes: [batch, seq_len, 3] (dx, dy, eos)
-        text_seq: [batch, text_len] 
+        strokes: [batch, seq_len, 3]
+        text_seq: [batch, text_len]
         style_vector: [batch, style_dim]
-        hidden: tuple of (h, c) for LSTM
-        
-        Note: For simplified initial version, we assume text_seq is pre-padded/pooled 
-        to match or provide context to the RNN. Real synthesis uses Attention.
+        hidden: RNN hidden state
+        prev_kappa: [batch, num_gaussians]
+        attention_temp: Sharpen emphasis on specific characters (mostly for inference)
         """
-        batch_size = strokes.size(0)
-        seq_len = strokes.size(1)
+        batch_size, seq_len, _ = strokes.shape
+        text_len = text_seq.shape[1]
         
-        # 1. Style Conditioning
+        # 1. Style Vector
         if style_vector is None:
             style_vector = torch.zeros(batch_size, self.style_dim).to(strokes.device)
+        style_feat = style_vector.unsqueeze(1).expand(-1, seq_len, -1)
+ 
+        # 2. Text Embeddings
+        text_emb = self.text_embedding(text_seq) # [batch, text_len, embed_dim]
         
-        style_context = style_vector.unsqueeze(1).expand(-1, seq_len, -1)
+        # 3. Process Sequence with Attention
+        if prev_kappa is None:
+            prev_kappa = torch.zeros(batch_size, 10).to(strokes.device)
+            
+        outputs = []
+        context_list = []
+        phi_list = []
+ 
+        # We process step-by-step to update Attention Window
+        h, c = hidden if hidden is not None else self.init_hidden(batch_size, strokes.device)
         
-        # 2. Text Content Embedding
-        # For this skeleton model, we'll just broadcast the mean text embedding 
-        # across the sequence dimension of the strokes.
-        # TODO: Implement proper Window-based Attention (Graves 2013).
-        text_embed = self.text_embedding(text_seq) # [batch, text_len, embed_dim]
-        text_context = torch.mean(text_embed, dim=1, keepdim=True) # [batch, 1, embed_dim]
-        text_context = text_context.expand(-1, strokes.size(1), -1) # Match seq_len
+        for t in range(seq_len):
+            curr_stroke = strokes[:, t:t+1, :] # [batch, 1, 3]
+            
+            # Predict Attention parameters from top hidden layer
+            alpha, beta, kappa = self.attention(h[-1:].transpose(0, 1), prev_kappa)
+            
+            # Compute Phi (Window weights)
+            # phi_t(u) = sum_k alpha_k * exp(-beta_k * (kappa_k - u)^2)
+            u = torch.arange(text_len).to(strokes.device).float()
+            u = u.view(1, 1, text_len) # [1, 1, text_len]
+            
+            a = alpha.view(batch_size, -1, 1)
+            b = (beta * attention_temp).view(batch_size, -1, 1) # Scale beta to sharpen window
+            k = kappa.view(batch_size, -1, 1)
+            
+            phi = torch.sum(a * torch.exp(-b * (k - u)**2), dim=1, keepdim=True) # [batch, 1, text_len]
+            
+            # Context vector w_t = phi_t * text_embeddings
+            w_t = torch.bmm(phi, text_emb) # [batch, 1, embed_dim]
+            
+            # Combine Input
+            style_t = style_feat[:, t:t+1, :]
+            rnn_input = torch.cat([curr_stroke, style_t, w_t], dim=-1)
+            
+            # LSTM Step
+            out, (h, c) = self.lstm(rnn_input, (h, c))
+            outputs.append(out)
+            
+            # Save for next timestep
+            prev_kappa = kappa
+            context_list.append(w_t)
+            phi_list.append(phi)
+            
+        outputs = torch.cat(outputs, dim=1)
+        params = self.mdn(outputs)
+        phis = torch.cat(phi_list, dim=1) if phi_list else None
         
-        # Concatenate stroke input, text context, and style vector
-        rnn_input = torch.cat([strokes, text_context, style_context], dim=-1) # [batch, seq_len, 3 + embed_dim + style_dim]
-        
-        output, hidden = self.lstm(rnn_input, hidden)
-        
-        # Predict MDN parameters
-        params = self.mdn(output)
-        
-        return params, hidden
+        return params, (h, c), kappa, phis
 
     def init_hidden(self, batch_size, device):
         h = torch.zeros(self.num_layers, batch_size, self.hidden_dim).to(device)

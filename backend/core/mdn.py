@@ -46,11 +46,18 @@ class MDNLayer(nn.Module):
         rho_hat = y_hat[..., 5*self.num_mixtures : 6*self.num_mixtures]
         eos_hat = y_hat[..., 6*self.num_mixtures :]
 
-        # Constraints (Activations)
+        # Constraints (Activations) with stability clamping
         pi = F.softmax(pi_hat, dim=-1)
+        
+        # Clamp log-sigmas to prevent exp() from exploding or vanishing
+        sigma_x_hat = torch.clamp(sigma_x_hat, min=-5.0, max=5.0)
+        sigma_y_hat = torch.clamp(sigma_y_hat, min=-5.0, max=5.0)
+        
         sigma_x = torch.exp(sigma_x_hat)
         sigma_y = torch.exp(sigma_y_hat)
-        rho = torch.tanh(rho_hat)
+        
+        # Rho should not reach exactly 1 or -1
+        rho = torch.tanh(rho_hat) * 0.99
         eos = torch.sigmoid(eos_hat)
 
         return {

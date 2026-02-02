@@ -81,19 +81,54 @@ class IAMOfflineParser:
         matches = glob.glob(os.path.join(self.img_root, "**", f"{sample_id}.png"), recursive=True)
         return matches[0] if matches else None
 
-    def _extract_words_from_xml(self, xml_path: str) -> List[Dict[str, str]]:
-        """Parses XML and returns list of dicts with 'id' and 'text' for every word."""
+    def _extract_words_from_xml(self, xml_path: str) -> List[Dict]:
+        """Parses XML and returns list of dicts with 'id', 'text', and bounding box 'x', 'y'."""
         tree = ET.parse(xml_path)
         root = tree.getroot()
         words = []
-        # IAM XML usually follows: form -> handwritten-part -> line -> word
-        # Using iter("word") is safer and flatter
         for word in root.iter("word"):
             wid = word.attrib.get("id")
             wtext = word.attrib.get("text")
-            if wid and wtext:
-                words.append({"id": wid, "text": wtext})
+            
+            # Extract bounding box from components (cmp tags)
+            cmps = list(word.iter("cmp"))
+            if not cmps:
+                continue
+                
+            x_min = min(int(c.attrib['x']) for c in cmps)
+            y_min = min(int(c.attrib['y']) for c in cmps)
+            
+            words.append({
+                "id": wid, 
+                "text": wtext,
+                "x": x_min,
+                "y": y_min
+            })
         return words
+
+    def parse_form(self, form_id: str) -> List[Dict]:
+        """
+        Returns all words in a form, ordered as in XML.
+        Each word dict contains: id, text, x, y, strokes.
+        """
+        xml_path = self._find_xml_path(form_id)
+        if not xml_path:
+            raise FileNotFoundError(f"XML not found for form: {form_id}")
+            
+        word_metadata = self._extract_words_from_xml(xml_path)
+        form_data = []
+        
+        for meta in word_metadata:
+            img_path = self._find_img_path(meta['id'])
+            if img_path:
+                try:
+                    strokes = self._synthesize_strokes(img_path)
+                    meta['strokes'] = strokes
+                    form_data.append(meta)
+                except Exception as e:
+                    print(f"Warning: Synthesizing strokes for {meta['id']} failed: {e}")
+                    
+        return form_data
 
     def parse_sample(self, sample_id: str) -> Tuple[List[List[Tuple[int, int]]], str]:
         """
