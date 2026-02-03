@@ -44,55 +44,109 @@ class StrokeVectorizer:
                     
         return G
 
-    def get_strokes(self) -> List[List[Tuple[int, int]]]:
+    def _get_strokes_dfs(self) -> List[List[Tuple[int, int]]]:
         """
-        Traverses the graph to find strokes.
-        Heuristic:
-        1. Find endpoints (nodes with degree 1) or odd degree nodes.
-        2. Perform DFS/Traversals from top-left-most endpoints.
-        3. Remove visited edges/nodes and repeat until graph is empty.
-        
-        Returns: List of strokes, where each stroke is a list of (x, y) tuples.
+        Original DFS-based traversal (kept for baseline comparison).
         """
         G = self.graph.copy()
         strokes = []
-        
+
         while G.number_of_nodes() > 0:
-            # Sort nodes by position (top-to-bottom, left-to-right) to mimic writing order
-            # This is a naive heuristic for "where to start"
             sorted_nodes = sorted(list(G.nodes), key=lambda p: (p[0], p[1]))
-            
-            # Prefer endpoints (degree 1) as start points
             endpoints = [n for n in sorted_nodes if G.degree(n) == 1]
-            
+
             if endpoints:
                 start_node = endpoints[0]
             else:
-                # If loops exist (no endpoints), just pick the top-left most node
                 start_node = sorted_nodes[0]
-                
-            # Traverse connected component
-            # DFS usually works okay for simple strokes
+
             path = list(nx.dfs_preorder_nodes(G, source=start_node))
-            
-            # Simple cleanup: ensure path is somewhat contiguous (DFS can jump in non-trees)
-            # For a proper stroke, we might want to just walk neighbors.
-            # Let's refine: walk the component removing nodes as we go.
-            
-            real_path = []
-            stack = [start_node]
-            
-            # Iterative walk
-            curr = start_node
-            real_path.append(curr)
-            
-            # This logic is complex for general graphs, but for skeletons:
-            # We follow the line. If branching, we pick one.
-            # For this MVP, we will use the DFS result but we need to remove it from G
-            # so we don't re-traverse.
-            
-            strokes.append([(x, y) for y, x in path]) # Swap to x, y for standard coord systems
-            
+            strokes.append([(x, y) for y, x in path])
             G.remove_nodes_from(path)
-            
+
         return strokes
+
+    def _get_strokes_trace(self) -> List[List[Tuple[int, int]]]:
+        """
+        Direction-aware tracing that follows local continuity.
+        Uses edge-visited tracking to avoid DFS jumps.
+        """
+        G = self.graph
+        strokes = []
+        visited_edges = set()
+
+        def edge_key(a, b):
+            return (a, b) if a <= b else (b, a)
+
+        def neighbors_unvisited(curr):
+            out = []
+            for n in G.neighbors(curr):
+                if edge_key(curr, n) not in visited_edges:
+                    out.append(n)
+            return out
+
+        def angle_score(prev, curr, nxt):
+            # Prefer minimal turn angle (max cosine)
+            v1 = np.array([curr[0] - prev[0], curr[1] - prev[1]], dtype=np.float32)
+            v2 = np.array([nxt[0] - curr[0], nxt[1] - curr[1]], dtype=np.float32)
+            n1 = np.linalg.norm(v1)
+            n2 = np.linalg.norm(v2)
+            if n1 == 0 or n2 == 0:
+                return -1.0
+            return float(np.dot(v1, v2) / (n1 * n2))
+
+        # Prefer endpoints to start, else any node with unvisited edges (loops)
+        endpoints = [n for n in G.nodes if G.degree(n) == 1]
+        start_nodes = sorted(endpoints, key=lambda p: (p[0], p[1]))
+
+        def trace_from(start):
+            stroke = [start]
+            prev = None
+            curr = start
+            while True:
+                cand = neighbors_unvisited(curr)
+                if not cand:
+                    break
+                if prev is None:
+                    # Prefer rightward if possible (smallest |dy|, positive dx)
+                    cand_sorted = sorted(
+                        cand,
+                        key=lambda n: (
+                            abs(n[0] - curr[0]),
+                            -(n[1] - curr[1]),
+                        ),
+                    )
+                    nxt = cand_sorted[0]
+                else:
+                    nxt = max(cand, key=lambda n: angle_score(prev, curr, n))
+
+                visited_edges.add(edge_key(curr, nxt))
+                prev, curr = curr, nxt
+                stroke.append(curr)
+            return stroke
+
+        # Trace from endpoints first
+        for start in start_nodes:
+            if neighbors_unvisited(start):
+                stroke = trace_from(start)
+                if len(stroke) > 1:
+                    strokes.append([(x, y) for y, x in stroke])
+
+        # Handle remaining edges (loops or branches)
+        for node in G.nodes:
+            if neighbors_unvisited(node):
+                stroke = trace_from(node)
+                if len(stroke) > 1:
+                    strokes.append([(x, y) for y, x in stroke])
+
+        return strokes
+
+    def get_strokes(self, method: str = "dfs") -> List[List[Tuple[int, int]]]:
+        """
+        method: "dfs" (baseline) or "trace" (direction-aware).
+        """
+        if method == "dfs":
+            return self._get_strokes_dfs()
+        if method == "trace":
+            return self._get_strokes_trace()
+        raise ValueError(f"Unknown method: {method}")
