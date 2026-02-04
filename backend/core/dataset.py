@@ -2,7 +2,6 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 import string
-import string
 from PIL import Image
 import torchvision.transforms as transforms
 from ..utils.iam_parser import IAMOfflineParser
@@ -12,11 +11,22 @@ class HandwritingDataset(Dataset):
     PyTorch Dataset for IAM Handwriting data.
     Converts (strokes, text) pairs into tensors.
     """
-    def __init__(self, form_ids, data_root="data", max_seq_len=512, max_text_len=100):
-        self.parser = IAMOfflineParser(data_root=data_root)
+    def __init__(
+        self,
+        form_ids,
+        data_root="data",
+        max_seq_len=512,
+        max_text_len=100,
+        vectorization_method: str = "trace",
+    ):
+        self.parser = IAMOfflineParser(
+            data_root=data_root,
+            vectorization_method=vectorization_method,
+        )
         self.form_ids = form_ids
         self.max_seq_len = max_seq_len
         self.max_text_len = max_text_len
+        self.vectorization_method = vectorization_method
         
         # Define vocabulary
         self.chars = " " + string.ascii_letters + string.digits + string.punctuation

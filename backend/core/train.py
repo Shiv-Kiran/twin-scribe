@@ -81,6 +81,8 @@ if __name__ == "__main__":
     # Example usage / local testing
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
+    VECTOR_METHOD = os.getenv("VECTOR_METHOD", "trace")
+
     # Dynamically find available forms
     form_ids = discover_form_ids("data/xml")
     if not form_ids:
@@ -91,7 +93,11 @@ if __name__ == "__main__":
     # Limit to top N for testing if needed, or use all
     # form_ids = form_ids[:10] 
     
-    dataset = HandwritingDataset(form_ids, data_root="data")
+    dataset = HandwritingDataset(
+        form_ids,
+        data_root="data",
+        vectorization_method=VECTOR_METHOD,
+    )
     loader = DataLoader(dataset, batch_size=4, shuffle=True, collate_fn=collate_fn)
     
     model = HandwritingRNN(vocab_size=dataset.vocab_size).to(DEVICE)
@@ -103,7 +109,10 @@ if __name__ == "__main__":
         lr=0.0005
     )
     
-    print(f"Starting extended writer-centric training on {len(form_ids)} forms...")
+    print(
+        f"Starting extended writer-centric training on {len(form_ids)} forms "
+        f"(vectorization={VECTOR_METHOD})..."
+    )
     for epoch in range(1, 51): # 50 Epochs for cohesion
         loss, phis = train_one_epoch(model, encoder, loader, optimizer, DEVICE)
         print(f"Epoch {epoch}/50 - Loss: {loss:.4f}")

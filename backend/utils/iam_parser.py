@@ -13,12 +13,13 @@ class IAMOfflineParser:
     Since we lack native online stroke data, this parser:
     1. Reads the XML to get the Ground Truth text (transcription) and Word IDs.
     2. Loads the corresponding Image for the Word.
-    3. Synthesizes 'Online' strokes using Skeletonization + DFS.
+    3. Synthesizes 'Online' strokes using Skeletonization + configurable tracing.
     """
-    def __init__(self, data_root="data"):
+    def __init__(self, data_root="data", vectorization_method: str = "dfs"):
         self.xml_root = os.path.join(data_root, "xml")
         self.img_root = os.path.join(data_root, "images")
-        self._xml_cache = {} 
+        self._xml_cache = {}
+        self.vectorization_method = vectorization_method
 
     def _find_xml_path(self, sample_id: str) -> Optional[str]:
         """
@@ -179,4 +180,4 @@ class IAMOfflineParser:
         binary = binarize_image(img_path)
         skeleton = thin_image(binary)
         vectorizer = StrokeVectorizer(skeleton)
-        return vectorizer.get_strokes()
+        return vectorizer.get_strokes(method=self.vectorization_method)
